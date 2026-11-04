@@ -696,6 +696,10 @@ class SchedulingController extends Controller
 
             DB::commit();
 
+            $message = $createdCount > 0 
+                ? "Successfully carried forward {$createdCount} bookings to {$targetMonth}!"
+                : "All {$skippedExistingCount} selected sessions already exist in {$targetMonth}. No duplicates were created.";
+
             return ApiResponse::success([
                 'created' => $createdCount,
                 'reopened' => $reopenedCount,
@@ -703,7 +707,7 @@ class SchedulingController extends Controller
                 'skipped_holidays' => $skippedHolidaysCount,
                 'skipped_leaves' => $skippedLeavesCount,
                 'target_month' => $targetMonth,
-            ], "Successfully carried forward {$createdCount} bookings to {$targetMonth}!");
+            ], $message);
         } catch (ValidationException $e) {
             return ApiResponse::error('Validation failed', 422, $e->errors());
         } catch (\Throwable $e) {
