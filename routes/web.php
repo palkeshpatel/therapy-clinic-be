@@ -196,6 +196,8 @@ $router->group(['prefix' => 'api/v1'], function () use ($router) {
     $router->group(['middleware' => ['auth', 'role:admin']], function () use ($router) {
         $router->get('scheduling/availability', 'Api\V1\SchedulingController@availability');
         $router->get('scheduling/bulk-availability', 'Api\V1\SchedulingController@bulkAvailability');
+        $router->get('scheduling/carry-forward/preview', 'Api\V1\SchedulingController@carryForwardPreview');
+        $router->post('scheduling/carry-forward/generate', 'Api\V1\SchedulingController@carryForwardGenerate');
         $router->get('waiting-list', 'Api\V1\WaitingListController@index');
     });
 

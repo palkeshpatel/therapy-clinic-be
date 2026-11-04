@@ -12,6 +12,7 @@ use App\Models\TimeSlot;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -395,6 +396,319 @@ class SchedulingController extends Controller
             return ApiResponse::success($result, 'OK');
         } catch (ValidationException $e) {
             return ApiResponse::error('Validation failed', 422, $e->errors());
+        }
+    }
+
+    /**
+     * Preview unique patient-therapist-slot combinations from a source month to carry forward.
+     * GET /scheduling/carry-forward/preview?source_month=2026-10&target_month=2026-11
+     */
+    public function carryForwardPreview(Request $request)
+    {
+        try {
+            $this->validate($request, [
+                'source_month' => ['nullable', 'string', 'regex:/^\d{4}-\d{2}$/'],
+                'target_month' => ['nullable', 'string', 'regex:/^\d{4}-\d{2}$/'],
+            ]);
+
+            $sourceMonth = (string) $request->input('source_month', Carbon::now()->subMonth()->format('Y-m'));
+            $targetMonth = (string) $request->input('target_month', Carbon::now()->format('Y-m'));
+
+            // Fetch unique combinations in source month
+            $rawCombos = DB::table('daily_schedule as ds')
+                ->join('patients as p', 'p.id', '=', 'ds.patient_id')
+                ->join('therapists as t', 't.id', '=', 'ds.therapist_id')
+                ->leftJoin('therapies as th', 'th.id', '=', 'ds.therapy_id')
+                ->join('time_slots as ts', 'ts.id', '=', 'ds.slot_id')
+                ->whereRaw("DATE_FORMAT(ds.date, '%Y-%m') = ?", [$sourceMonth])
+                ->where('ds.status', '!=', 'cancelled')
+                ->select([
+                    'ds.patient_id',
+                    'p.patient_name',
+                    'p.phone as patient_phone',
+                    'p.status as patient_status',
+                    'ds.therapist_id',
+                    't.name as therapist_name',
+                    't.status as therapist_status',
+                    'ds.therapy_id',
+                    'th.therapy_name',
+                    'th.short_name as therapy_short_name',
+                    'ds.slot_id',
+                    'ts.start_time',
+                    'ts.end_time',
+                    DB::raw("COUNT(DISTINCT ds.date) as source_sessions_count"),
+                    DB::raw("GROUP_CONCAT(DISTINCT DAYOFWEEK(ds.date) ORDER BY DAYOFWEEK(ds.date)) as days_of_week"),
+                ])
+                ->groupBy([
+                    'ds.patient_id',
+                    'p.patient_name',
+                    'p.phone',
+                    'p.status',
+                    'ds.therapist_id',
+                    't.name',
+                    't.status',
+                    'ds.therapy_id',
+                    'th.therapy_name',
+                    'th.short_name',
+                    'ds.slot_id',
+                    'ts.start_time',
+                    'ts.end_time',
+                ])
+                ->orderBy('t.name')
+                ->orderBy('p.patient_name')
+                ->orderBy('ts.start_time')
+                ->get();
+
+            // Check existing target month counts for each combination
+            $targetBookings = DB::table('daily_schedule')
+                ->whereRaw("DATE_FORMAT(date, '%Y-%m') = ?", [$targetMonth])
+                ->where('status', '!=', 'cancelled')
+                ->select([
+                    'patient_id',
+                    'therapist_id',
+                    'slot_id',
+                    DB::raw("COUNT(*) as target_count")
+                ])
+                ->groupBy(['patient_id', 'therapist_id', 'slot_id'])
+                ->get()
+                ->keyBy(fn ($item) => "{$item->patient_id}-{$item->therapist_id}-{$item->slot_id}");
+
+            // Check active status in patient_therapies if present
+            $patientTherapies = DB::table('patient_therapies')
+                ->select(['patient_id', 'therapy_id', 'status'])
+                ->get()
+                ->groupBy('patient_id');
+
+            // Holidays in target month
+            $targetHolidaysCount = DB::table('holidays')
+                ->whereRaw("DATE_FORMAT(holiday_date, '%Y-%m') = ?", [$targetMonth])
+                ->where('status', 'active')
+                ->count();
+
+            [$targetYear, $targetMon] = explode('-', $targetMonth);
+            $daysInTargetMonth = cal_days_in_month(CAL_GREGORIAN, (int)$targetMon, (int)$targetYear);
+
+            $items = $rawCombos->map(function ($row) use ($targetBookings, $patientTherapies) {
+                $key = "{$row->patient_id}-{$row->therapist_id}-{$row->slot_id}";
+                $existingTargetCount = (int) ($targetBookings->get($key)->target_count ?? 0);
+
+                // Days of week array (1=Sun, 2=Mon, ..., 7=Sat)
+                $dowList = array_map('intval', explode(',', $row->days_of_week ?? ''));
+
+                // Check patient therapy status
+                $ptList = $patientTherapies->get($row->patient_id);
+                $ptStatus = 'active';
+                if ($ptList && $row->therapy_id) {
+                    $matchingPt = $ptList->firstWhere('therapy_id', $row->therapy_id);
+                    if ($matchingPt) {
+                        $ptStatus = $matchingPt->status;
+                    }
+                }
+
+                $isEligible = ($row->patient_status === 'active' && $row->therapist_status === 'active' && $ptStatus === 'active');
+                $isAlreadyFullyBooked = $existingTargetCount >= 15;
+
+                return [
+                    'patient_id' => (int) $row->patient_id,
+                    'patient_name' => $row->patient_name,
+                    'patient_phone' => $row->patient_phone,
+                    'patient_status' => $row->patient_status,
+                    'therapist_id' => (int) $row->therapist_id,
+                    'therapist_name' => $row->therapist_name,
+                    'therapist_status' => $row->therapist_status,
+                    'therapy_id' => $row->therapy_id ? (int) $row->therapy_id : null,
+                    'therapy_name' => $row->therapy_name,
+                    'therapy_short_name' => $row->therapy_short_name,
+                    'slot_id' => (int) $row->slot_id,
+                    'start_time' => $row->start_time,
+                    'end_time' => $row->end_time,
+                    'days_of_week' => $dowList,
+                    'source_sessions_count' => (int) $row->source_sessions_count,
+                    'target_existing_count' => $existingTargetCount,
+                    'patient_therapy_status' => $ptStatus,
+                    'is_eligible' => $isEligible,
+                    'default_selected' => $isEligible && !$isAlreadyFullyBooked,
+                ];
+            });
+
+            return ApiResponse::success([
+                'source_month' => $sourceMonth,
+                'target_month' => $targetMonth,
+                'total_combinations' => $items->count(),
+                'target_holidays_count' => $targetHolidaysCount,
+                'items' => $items,
+            ], 'Carry forward preview loaded');
+        } catch (ValidationException $e) {
+            return ApiResponse::error('Validation failed', 422, $e->errors());
+        } catch (\Throwable $e) {
+            return ApiResponse::error('Preview failed: ' . $e->getMessage(), 500);
+        }
+    }
+
+    /**
+     * Generate bookings for the selected combinations in the target month.
+     * POST /scheduling/carry-forward/generate
+     */
+    public function carryForwardGenerate(Request $request)
+    {
+        try {
+            $this->validate($request, [
+                'target_month' => ['required', 'string', 'regex:/^\d{4}-\d{2}$/'],
+                'skip_holidays' => ['nullable', 'boolean'],
+                'skip_therapist_leaves' => ['nullable', 'boolean'],
+                'combinations' => ['required', 'array', 'min:1'],
+                'combinations.*.patient_id' => ['required', 'integer', 'exists:patients,id'],
+                'combinations.*.therapist_id' => ['required', 'integer', 'exists:therapists,id'],
+                'combinations.*.therapy_id' => ['nullable', 'integer'],
+                'combinations.*.slot_id' => ['required', 'integer', 'exists:time_slots,id'],
+                'combinations.*.days_of_week' => ['nullable', 'array'],
+            ]);
+
+            $targetMonth = (string) $request->input('target_month');
+            $skipHolidays = $request->input('skip_holidays', true);
+            $skipLeaves = $request->input('skip_therapist_leaves', true);
+            $combinations = $request->input('combinations');
+            $authUserId = null;
+            try {
+                $authUserId = Auth::id() ?: 1;
+            } catch (\Throwable $e) {
+                $authUserId = 1;
+            }
+
+            [$year, $mon] = explode('-', $targetMonth);
+            $daysInMonth = cal_days_in_month(CAL_GREGORIAN, (int)$mon, (int)$year);
+
+            // Load active holidays in target month
+            $holidayDates = [];
+            if ($skipHolidays) {
+                $holidayDates = DB::table('holidays')
+                    ->whereRaw("DATE_FORMAT(holiday_date, '%Y-%m') = ?", [$targetMonth])
+                    ->where('status', 'active')
+                    ->pluck('holiday_date')
+                    ->map(fn ($d) => substr($d, 0, 10))
+                    ->all();
+            }
+
+            // Load approved therapist leaves in target month
+            $therapistLeaves = [];
+            if ($skipLeaves) {
+                $leavesRaw = DB::table('therapist_leaves')
+                    ->whereRaw("DATE_FORMAT(leave_date, '%Y-%m') = ?", [$targetMonth])
+                    ->where('status', 'approved')
+                    ->get(['therapist_id', 'leave_date']);
+                foreach ($leavesRaw as $lr) {
+                    $therapistLeaves[$lr->therapist_id][] = substr($lr->leave_date, 0, 10);
+                }
+            }
+
+            // Load existing bookings in target month
+            $existingRows = DB::table('daily_schedule')
+                ->whereRaw("DATE_FORMAT(date, '%Y-%m') = ?", [$targetMonth])
+                ->get(['date', 'slot_id', 'therapist_id', 'patient_id', 'status'])
+                ->keyBy(fn ($r) => substr($r->date, 0, 10)."_{$r->slot_id}_{$r->therapist_id}_{$r->patient_id}");
+
+            $createdCount = 0;
+            $reopenedCount = 0;
+            $skippedHolidaysCount = 0;
+            $skippedExistingCount = 0;
+            $skippedLeavesCount = 0;
+
+            $now = Carbon::now();
+            $rowsToInsert = [];
+
+            DB::beginTransaction();
+
+            foreach ($combinations as $combo) {
+                $patientId = (int) $combo['patient_id'];
+                $therapistId = (int) $combo['therapist_id'];
+                $therapyId = !empty($combo['therapy_id']) ? (int) $combo['therapy_id'] : null;
+                $slotId = (int) $combo['slot_id'];
+                $allowedDaysOfWeek = !empty($combo['days_of_week']) ? array_map('intval', $combo['days_of_week']) : [2, 3, 4, 5, 6, 7];
+
+                for ($day = 1; $day <= $daysInMonth; $day++) {
+                    $dateStr = sprintf('%04d-%02d-%02d', (int)$year, (int)$mon, $day);
+                    $carbonDate = Carbon::createFromDate((int)$year, (int)$mon, $day);
+                    // Carbon dayOfWeek: 0 (Sun) - 6 (Sat) -> add 1 to match MySQL DAYOFWEEK (1=Sun, 7=Sat)
+                    $dow = $carbonDate->dayOfWeek + 1;
+
+                    if (!in_array($dow, $allowedDaysOfWeek, true)) {
+                        continue;
+                    }
+
+                    // Check holiday
+                    if ($skipHolidays && in_array($dateStr, $holidayDates, true)) {
+                        $skippedHolidaysCount++;
+                        continue;
+                    }
+
+                    // Check therapist leave
+                    if ($skipLeaves && isset($therapistLeaves[$therapistId]) && in_array($dateStr, $therapistLeaves[$therapistId], true)) {
+                        $skippedLeavesCount++;
+                        continue;
+                    }
+
+                    $key = "{$dateStr}_{$slotId}_{$therapistId}_{$patientId}";
+                    if ($existingRows->has($key)) {
+                        $existing = $existingRows->get($key);
+                        if ($existing->status === 'cancelled') {
+                            DB::table('daily_schedule')
+                                ->where('date', $dateStr)
+                                ->where('slot_id', $slotId)
+                                ->where('therapist_id', $therapistId)
+                                ->where('patient_id', $patientId)
+                                ->update([
+                                    'status' => 'scheduled',
+                                    'therapy_id' => $therapyId,
+                                    'updated_at' => $now,
+                                ]);
+                            $reopenedCount++;
+                        } else {
+                            $skippedExistingCount++;
+                        }
+                        continue;
+                    }
+
+                    $rowsToInsert[] = [
+                        'date' => $dateStr,
+                        'slot_id' => $slotId,
+                        'patient_id' => $patientId,
+                        'therapist_id' => $therapistId,
+                        'therapy_id' => $therapyId,
+                        'status' => 'scheduled',
+                        'created_by' => $authUserId,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ];
+
+                    $existingRows->put($key, (object)['status' => 'scheduled']);
+                    $createdCount++;
+
+                    if (count($rowsToInsert) >= 200) {
+                        DB::table('daily_schedule')->insert($rowsToInsert);
+                        $rowsToInsert = [];
+                    }
+                }
+            }
+
+            if (!empty($rowsToInsert)) {
+                DB::table('daily_schedule')->insert($rowsToInsert);
+            }
+
+            DB::commit();
+
+            return ApiResponse::success([
+                'created' => $createdCount,
+                'reopened' => $reopenedCount,
+                'skipped_existing' => $skippedExistingCount,
+                'skipped_holidays' => $skippedHolidaysCount,
+                'skipped_leaves' => $skippedLeavesCount,
+                'target_month' => $targetMonth,
+            ], "Successfully carried forward {$createdCount} bookings to {$targetMonth}!");
+        } catch (ValidationException $e) {
+            return ApiResponse::error('Validation failed', 422, $e->errors());
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            return ApiResponse::error('Carry forward failed: ' . $e->getMessage(), 500);
         }
     }
 
