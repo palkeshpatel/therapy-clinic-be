@@ -107,6 +107,7 @@ $router->group(['prefix' => 'api/v1'], function () use ($router) {
         $router->put('patient-intakes/{id}', 'Api\\V1\\PatientIntakeController@update');
         $router->delete('patient-intakes/{id}', 'Api\\V1\\PatientIntakeController@destroy');
         $router->get('patient-intakes/{id}/pdf', 'Api\\V1\\PatientIntakeController@downloadPdf');
+        $router->get('patient-intakes/{id}/pdf-status', 'Api\\V1\\PatientIntakeController@pdfStatus');
     });
     $router->group(['middleware' => ['auth', 'role:admin']], function () use ($router) {
         $router->post('patients', 'Api\\V1\\PatientController@store');

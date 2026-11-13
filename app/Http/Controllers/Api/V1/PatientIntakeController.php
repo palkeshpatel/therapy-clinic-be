@@ -141,6 +141,23 @@ class PatientIntakeController extends Controller
         return ApiResponse::success(null, 'Intake form deleted successfully');
     }
 
+    /**
+     * Whether the paragraph report (versions 2 and 3) is already saved for the
+     * current form data. ready=true → instant download; false → OpenAI writes it (~40s).
+     */
+    public function pdfStatus($id)
+    {
+        $intake = PatientIntake::with(['patient'])->find($id);
+
+        if (! $intake) {
+            return ApiResponse::error('Intake form not found', 404);
+        }
+
+        $ready = (new \App\Services\IntakeNarrativePdfService($intake))->isReady();
+
+        return ApiResponse::success(['paragraph_ready' => $ready]);
+    }
+
     public function downloadPdf(Request $request, $id)
     {
         $intake = PatientIntake::with(['patient'])->find($id);

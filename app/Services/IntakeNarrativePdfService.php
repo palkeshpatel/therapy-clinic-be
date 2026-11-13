@@ -93,14 +93,30 @@ class IntakeNarrativePdfService
 
     /* ── 3. OpenAI ─────────────────────────────────────────── */
 
+    /**
+     * Saved report for the current form data. The file name is a fingerprint of the
+     * filled data, so it acts as the "changed" flag: any form edit gives a new
+     * fingerprint, and the next download asks OpenAI again. No DB column needed.
+     */
+    private function cacheFile(array $source, string $model): string
+    {
+        return storage_path('app/intake-narratives') . '/' . $this->intake->id . '-'
+            . md5(self::PROMPT_VERSION . $model . json_encode($source)) . '.json';
+    }
+
+    /** True when a saved report matches the current form data (download is instant, no AI call). */
+    public function isReady(): bool
+    {
+        return is_file($this->cacheFile($this->sourceSections(), env('OPENAI_MODEL', 'gpt-4o-mini')));
+    }
+
     /** @return array<int,array{title:string,paragraphs:string[]}> */
     public function narrative(bool $refresh = false): array
     {
         $source = $this->sourceSections();
         $model = env('OPENAI_MODEL', 'gpt-4o-mini');
-
-        $dir = storage_path('app/intake-narratives');
-        $cacheFile = $dir . '/' . $this->intake->id . '-' . md5(self::PROMPT_VERSION . $model . json_encode($source)) . '.json';
+        $cacheFile = $this->cacheFile($source, $model);
+        $dir = dirname($cacheFile);
 
         if (! $refresh && is_file($cacheFile)) {
             $cached = json_decode((string) file_get_contents($cacheFile), true);
@@ -114,10 +130,15 @@ class IntakeNarrativePdfService
         if (! is_dir($dir)) {
             @mkdir($dir, 0775, true);
         }
+        // Remove this intake's older reports (made from data that has since changed)
         foreach (glob($dir . '/' . $this->intake->id . '-*.json') ?: [] as $old) {
             @unlink($old);
         }
-        @file_put_contents($cacheFile, json_encode($sections, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT));
+        $json = json_encode($sections, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+        if (@file_put_contents($cacheFile, $json) === false) {
+            // Not fatal, but every download would call OpenAI again — make it visible in the logs.
+            app('log')->warning("Intake narrative could not be saved to {$dir}; check folder write permission.");
+        }
 
         return $sections;
     }
