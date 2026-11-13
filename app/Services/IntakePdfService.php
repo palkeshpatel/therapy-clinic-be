@@ -1633,6 +1633,19 @@ class IntakePdfService
     }
 
     /* ── Build Full HTML ───────────────────────────────────── */
+    /**
+     * Each form section's rendered HTML, keyed by section number.
+     * Used by IntakeNarrativePdfService to read the same filled data the form PDF shows.
+     */
+    public function sectionsHtml(): array
+    {
+        $out = [];
+        for ($n = 1; $n <= 13; $n++) {
+            $out[$n] = $this->{'section' . $n}();
+        }
+        return $out;
+    }
+
     public function buildHtml(): string
     {
         return '<!DOCTYPE html>

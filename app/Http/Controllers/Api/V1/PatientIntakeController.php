@@ -141,9 +141,12 @@ class PatientIntakeController extends Controller
         return ApiResponse::success(null, 'Intake form deleted successfully');
     }
 
-    public function downloadPdf($id)
+    public function downloadPdf(Request $request, $id)
     {
         $intake = PatientIntake::with(['patient'])->find($id);
+        $version   = (string) $request->input('version', 'form');
+        $fillable  = $version === 'fillable';                   // Version 3: paragraph + blank lines
+        $paragraph = $version === 'paragraph' || $fillable;     // Version 2: paragraph
 
         if (! $intake) {
             return ApiResponse::error('Intake form not found', 404);
@@ -164,24 +167,40 @@ class PatientIntakeController extends Controller
                 $logoData = 'data:image/png;base64,' . base64_encode(file_get_contents($logoPath));
             }
 
-            // Use pure-PHP HTML builder — avoids Lumen Blade directive issues
-            $pdfService = new \App\Services\IntakePdfService($intake, $logoData);
-            $html = $pdfService->buildHtml();
+            if ($paragraph) {
+                // Paragraph version: OpenAI rewrites the filled form data as narrative text
+                @set_time_limit(300);
+                $pdfService = new \App\Services\IntakeNarrativePdfService($intake, $logoData);
+                $html = $pdfService->buildHtml((bool) $request->input('refresh', false), $fillable);
+            } else {
+                // Use pure-PHP HTML builder — avoids Lumen Blade directive issues
+                $pdfService = new \App\Services\IntakePdfService($intake, $logoData);
+                $html = $pdfService->buildHtml();
+            }
 
             $dompdf->loadHtml($html, 'UTF-8');
             $dompdf->setPaper('A4', 'portrait');
             $dompdf->render();
 
+            if ($paragraph) {
+                $footer = 'CONFIDENTIAL • ' . strtoupper($intake->child_name ?? 'PATIENT') . ' • CLINICAL ASSESSMENT';
+                $canvas = $dompdf->getCanvas();
+                $font = $dompdf->getFontMetrics()->getFont('DejaVu Sans');
+                $canvas->page_text(46, $canvas->get_height() - 34, $footer, $font, 7, [0.39, 0.45, 0.55]);
+                $canvas->page_text($canvas->get_width() - 90, $canvas->get_height() - 34, 'Page {PAGE_NUM} of {PAGE_COUNT}', $font, 7, [0.39, 0.45, 0.55]);
+            }
+
             $pdfOutput = $dompdf->output();
 
-            $filename = 'intake_' . str_replace(' ', '_', $intake->child_name ?? $id) . '_' . date('Ymd') . '.pdf';
+            $prefix = $fillable ? 'clinical_assessment_fillable_' : ($paragraph ? 'clinical_assessment_' : 'intake_');
+            $filename = $prefix . str_replace(' ', '_', $intake->child_name ?? $id) . '_' . date('Ymd') . '.pdf';
 
             return response($pdfOutput, 200, [
                 'Content-Type'                => 'application/pdf',
                 'Content-Disposition'         => 'attachment; filename="' . $filename . '"',
                 'Access-Control-Expose-Headers' => 'Content-Disposition',
             ]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return response()->json(['message' => 'PDF generation failed: ' . $e->getMessage()], 500);
         }
     }
