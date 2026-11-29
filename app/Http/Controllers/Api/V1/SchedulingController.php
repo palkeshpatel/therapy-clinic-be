@@ -208,6 +208,9 @@ class SchedulingController extends Controller
                     if ($row->status !== 'scheduled') {
                         return ApiResponse::error('Only scheduled bookings can be started', 422);
                     }
+                    if (! Carbon::parse($row->date)->isToday()) {
+                        return ApiResponse::error("You can only start today's sessions", 422);
+                    }
                 }
                 if ($next === 'completed') {
                     if ($row->status === 'completed') {

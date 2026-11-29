@@ -292,6 +292,9 @@ class TherapistPortalController extends Controller
             if ($next === 'in_progress' && $row->status !== 'scheduled') {
                 return ApiResponse::error('Only scheduled bookings can be started', 422);
             }
+            if ($next === 'in_progress' && ! Carbon::parse($row->date)->isToday()) {
+                return ApiResponse::error("You can only start today's sessions", 422);
+            }
             if ($next === 'completed' && ! in_array($row->status, ['scheduled', 'in_progress', 'completed'], true)) {
                 return ApiResponse::error('Invalid status transition', 422);
             }

@@ -22,6 +22,7 @@ class DashboardController extends Controller
             ->count();
         $currentRows = DailySchedule::query()
             ->with(['slot', 'patient', 'therapist', 'therapy'])
+            ->whereDate('date', $today)
             ->where('status', 'in_progress')
             ->orderBy('updated_at', 'desc')
             ->get();
