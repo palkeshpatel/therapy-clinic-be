@@ -40,7 +40,9 @@ class ReportController extends Controller
             return ApiResponse::success($rows, 'OK');
         } catch (ValidationException $e) {
             return ApiResponse::error('Validation failed', 422, $e->errors());
-        
+        }
+    }
+
     private function getReportData($from, $to)
     {
         $schedules = DailySchedule::query()
@@ -113,7 +115,7 @@ class ReportController extends Controller
                 $grouped[$patientId]['total_amount'] += $row['session_amount'];
                 
                 if ($schedule->therapy) {
-                    $grouped[$patientId]['therapies'][$schedule->therapy->name] = true;
+                    $grouped[$patientId]['therapies'][$schedule->therapy->therapy_name] = true;
                 }
                 
                 if ($row['session_amount'] > 0) {
@@ -123,8 +125,8 @@ class ReportController extends Controller
                 $grouped[$patientId]['raw_sessions'][] = [
                     'date' => $schedule->date,
                     'status' => $schedule->status,
-                    'therapy' => $schedule->therapy ? $schedule->therapy->name : '-',
-                    'therapist' => $schedule->therapist ? $schedule->therapist->therapist_name : '-',
+                    'therapy' => $schedule->therapy ? $schedule->therapy->therapy_name : '-',
+                    'therapist' => $schedule->therapist ? $schedule->therapist->name : '-',
                     'amount' => round($row['session_amount'], 2)
                 ];
             }
@@ -161,7 +163,7 @@ class ReportController extends Controller
                 if (!isset($grouped[$therapistId])) {
                     $grouped[$therapistId] = [
                         'therapist_id' => $therapistId,
-                        'therapist_name' => $schedule->therapist->therapist_name,
+                        'therapist_name' => $schedule->therapist->name,
                         'total_sessions' => 0,
                         'total_amount' => 0,
                         'therapies' => [],
@@ -175,10 +177,10 @@ class ReportController extends Controller
                 $grouped[$therapistId]['total_amount'] += $row['session_amount'];
                 
                 if ($schedule->therapy) {
-                    $grouped[$therapistId]['therapies'][$schedule->therapy->name] = true;
+                    $grouped[$therapistId]['therapies'][$schedule->therapy->therapy_name] = true;
                 }
                 if ($schedule->patient) {
-                    $grouped[$therapistId]['patients'][$schedule->patient->patient_name] = true;
+                    $grouped[$therapistId]['patients'][$schedule->patient_id] = true;
                 }
                 
                 if ($row['session_amount'] > 0) {
@@ -189,14 +191,16 @@ class ReportController extends Controller
                     'date' => $schedule->date,
                     'status' => $schedule->status,
                     'patient' => $schedule->patient ? $schedule->patient->patient_name : '-',
-                    'therapy' => $schedule->therapy ? $schedule->therapy->name : '-',
+                    'therapy' => $schedule->therapy ? $schedule->therapy->therapy_name : '-',
                     'amount' => round($row['session_amount'], 2)
                 ];
             }
             
             $result = array_values(array_map(function($g) {
                 $g['therapies'] = array_keys($g['therapies']);
-                $g['patients'] = count(array_keys($g['patients']));
+                // patient_ids lets the UI count unique patients across rows without double counting.
+                $g['patient_ids'] = array_keys($g['patients']);
+                $g['patients'] = count($g['patient_ids']);
                 $g['session_amounts'] = array_keys($g['session_amounts']);
                 $g['total_amount'] = round($g['total_amount'], 2);
                 return $g;
@@ -227,7 +231,7 @@ class ReportController extends Controller
                 if (!isset($grouped[$therapyId])) {
                     $grouped[$therapyId] = [
                         'therapy_id' => $therapyId,
-                        'therapy_name' => $schedule->therapy->name,
+                        'therapy_name' => $schedule->therapy->therapy_name,
                         'total_sessions' => 0,
                         'total_amount' => 0,
                         'patients' => [],
@@ -251,13 +255,15 @@ class ReportController extends Controller
                     'date' => $schedule->date,
                     'status' => $schedule->status,
                     'patient' => $schedule->patient ? $schedule->patient->patient_name : '-',
-                    'therapist' => $schedule->therapist ? $schedule->therapist->therapist_name : '-',
+                    'therapist' => $schedule->therapist ? $schedule->therapist->name : '-',
                     'amount' => round($row['session_amount'], 2)
                 ];
             }
             
             $result = array_values(array_map(function($g) {
-                $g['patients'] = count(array_keys($g['patients']));
+                // patient_ids lets the UI count unique patients across rows without double counting.
+                $g['patient_ids'] = array_keys($g['patients']);
+                $g['patients'] = count($g['patient_ids']);
                 $g['session_amounts'] = array_keys($g['session_amounts']);
                 $g['total_amount'] = round($g['total_amount'], 2);
                 return $g;
@@ -267,8 +273,6 @@ class ReportController extends Controller
         } catch (ValidationException $e) {
             return ApiResponse::error('Validation failed', 422, $e->errors());
         }
-    }
-}
     }
 
     public function sessions(Request $request)

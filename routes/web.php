@@ -271,5 +271,8 @@ $router->group(['prefix' => 'api/v1'], function () use ($router) {
         $router->get('reports/sessions', 'Api\\V1\\ReportController@sessions');
         $router->get('reports/outstanding-invoices', 'Api\\V1\\ReportController@outstandingInvoices');
         $router->get('reports/therapist-performance', 'Api\\V1\\ReportController@therapistPerformance');
+        $router->get('reports/patient-wise', 'Api\\V1\\ReportController@patientWise');
+        $router->get('reports/therapist-wise', 'Api\\V1\\ReportController@therapistWise');
+        $router->get('reports/therapy-wise', 'Api\\V1\\ReportController@therapyWise');
     });
 });
