@@ -6,9 +6,8 @@ use App\Helpers\ApiResponse;
 use App\Http\Controllers\Controller;
 use App\Models\Invoice;
 use App\Models\TherapySession;
-use App\Models\DailySchedule;
-use App\Models\PatientTherapy;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Carbon;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -43,236 +42,167 @@ class ReportController extends Controller
         }
     }
 
-    private function getReportData($from, $to)
+    /**
+     * Attendance report: what was booked vs. what was actually done.
+     * No money here on purpose; billing lives on the Billing screen.
+     *
+     * Every booking in the range falls in exactly one bucket:
+     *  - done:       marked completed
+     *  - not_marked: a past day, still "scheduled"/"in progress" (nobody closed it)
+     *  - upcoming:   today or later, not completed yet
+     *  - cancelled:  cancelled
+     *
+     * completion_rate = done / all non-cancelled bookings dated up to today,
+     * so "today" reads as progress so far (e.g. 28 of 86 = 33%).
+     */
+    public function overview(Request $request)
     {
-        $schedules = DailySchedule::query()
-            ->with(['patient', 'therapist', 'therapy', 'patient.therapies'])
-            ->whereBetween('date', [$from, $to])
-            ->where('status', '!=', 'cancelled')
-            ->get();
-            
-        $data = [];
-        
-        foreach ($schedules as $schedule) {
-            $sessionAmount = 0;
-            $billingType = 'session';
-            
-            // Find the matching patient therapy
-            $patientTherapy = null;
-            if ($schedule->patient && $schedule->therapy_id) {
-                $patientTherapy = $schedule->patient->therapies->firstWhere('therapy_id', $schedule->therapy_id);
+        try {
+            $this->validate($request, [
+                'from' => ['required', 'date'],
+                'to' => ['required', 'date', 'after_or_equal:from'],
+                // Client's local date, so "today" matches the clinic's timezone.
+                'today' => ['nullable', 'date'],
+            ]);
+        } catch (ValidationException $e) {
+            return ApiResponse::error('Validation failed', 422, $e->errors());
+        }
+
+        $from = Carbon::parse($request->input('from'))->toDateString();
+        $to = Carbon::parse($request->input('to'))->toDateString();
+        $today = Carbon::parse($request->input('today') ?: Carbon::today())->toDateString();
+
+        $rows = DB::table('daily_schedule as ds')
+            ->leftJoin('patients as p', 'p.id', '=', 'ds.patient_id')
+            ->leftJoin('therapists as t', 't.id', '=', 'ds.therapist_id')
+            ->leftJoin('therapies as th', 'th.id', '=', 'ds.therapy_id')
+            ->leftJoin('time_slots as ts', 'ts.id', '=', 'ds.slot_id')
+            ->whereBetween('ds.date', [$from, $to])
+            ->orderBy('ds.date')
+            ->orderBy('ts.start_time')
+            ->get([
+                'ds.id', 'ds.date', 'ds.status',
+                'ds.patient_id', 'p.patient_name',
+                'ds.therapist_id', 't.name as therapist_name',
+                'ds.therapy_id', 'th.therapy_name',
+                'ts.start_time', 'ts.end_time',
+            ]);
+
+        $bookings = [];
+        foreach ($rows as $r) {
+            $date = substr((string) $r->date, 0, 10);
+            if ($r->status === 'completed') {
+                $state = 'done';
+            } elseif ($r->status === 'cancelled') {
+                $state = 'cancelled';
+            } elseif ($date < $today) {
+                $state = 'not_marked';
+            } else {
+                $state = 'upcoming';
             }
-            
-            if ($patientTherapy) {
-                $billingType = $patientTherapy->billing_type;
-                if ($billingType === 'monthly') {
-                    $days = $patientTherapy->number_of_days ?: 26;
-                    $sessionAmount = $patientTherapy->fee / $days;
-                } else {
-                    $sessionAmount = $patientTherapy->fee;
-                }
-            }
-            
-            $data[] = [
-                'schedule' => $schedule,
-                'session_amount' => $sessionAmount,
-                'billing_type' => $billingType
+
+            $bookings[] = [
+                'id' => (int) $r->id,
+                'date' => $date,
+                'time' => $r->start_time ? substr((string) $r->start_time, 0, 5) : null,
+                'end_time' => $r->end_time ? substr((string) $r->end_time, 0, 5) : null,
+                'state' => $state,
+                'patient_id' => (int) $r->patient_id,
+                'patient' => $r->patient_name ?? '-',
+                'therapist_id' => (int) $r->therapist_id,
+                'therapist' => $r->therapist_name ?? '-',
+                'therapy_id' => $r->therapy_id ? (int) $r->therapy_id : null,
+                'therapy' => $r->therapy_name ?? '-',
             ];
         }
-        
-        return $data;
-    }
 
-    public function patientWise(Request $request)
-    {
-        try {
-            $this->validate($request, [
-                'from' => ['required', 'date'],
-                'to' => ['required', 'date'],
-            ]);
+        // "due" = non-cancelled bookings dated today or earlier; only used for completion_rate.
+        $blank = ['done' => 0, 'not_marked' => 0, 'upcoming' => 0, 'cancelled' => 0, 'due' => 0];
+        $summary = $blank;
+        $therapists = [];
+        $therapies = [];
+        $patientsSeen = [];
 
-            $data = $this->getReportData($request->input('from'), $request->input('to'));
-            
-            $grouped = [];
-            foreach ($data as $row) {
-                $schedule = $row['schedule'];
-                if (!$schedule->patient) continue;
-                
-                $patientId = $schedule->patient_id;
-                if (!isset($grouped[$patientId])) {
-                    $grouped[$patientId] = [
-                        'patient_id' => $patientId,
-                        'patient_name' => $schedule->patient->patient_name,
-                        'total_sessions' => 0,
-                        'total_amount' => 0,
-                        'therapies' => [],
-                        'session_amounts' => [],
-                        'raw_sessions' => [],
-                    ];
-                }
-                
-                $grouped[$patientId]['total_sessions']++;
-                $grouped[$patientId]['total_amount'] += $row['session_amount'];
-                
-                if ($schedule->therapy) {
-                    $grouped[$patientId]['therapies'][$schedule->therapy->therapy_name] = true;
-                }
-                
-                if ($row['session_amount'] > 0) {
-                    $amt = round($row['session_amount'], 2);
-                    $grouped[$patientId]['session_amounts'][$amt] = true;
-                }
-                $grouped[$patientId]['raw_sessions'][] = [
-                    'date' => $schedule->date,
-                    'status' => $schedule->status,
-                    'therapy' => $schedule->therapy ? $schedule->therapy->therapy_name : '-',
-                    'therapist' => $schedule->therapist ? $schedule->therapist->name : '-',
-                    'amount' => round($row['session_amount'], 2)
-                ];
+        foreach ($bookings as $b) {
+            $s = $b['state'];
+            $isDue = $s !== 'cancelled' && $b['date'] <= $today;
+            $summary[$s]++;
+            $summary['due'] += (int) $isDue;
+            if ($s === 'done') {
+                $patientsSeen[$b['patient_id']] = true;
             }
-            
-            $result = array_values(array_map(function($g) {
-                $g['therapies'] = array_keys($g['therapies']);
-                $g['session_amounts'] = array_keys($g['session_amounts']);
-                $g['total_amount'] = round($g['total_amount'], 2);
-                return $g;
-            }, $grouped));
 
-            return ApiResponse::success($result, 'OK');
-        } catch (ValidationException $e) {
-            return ApiResponse::error('Validation failed', 422, $e->errors());
-        }
-    }
+            $pid = $b['patient_id'];
 
-    public function therapistWise(Request $request)
-    {
-        try {
-            $this->validate($request, [
-                'from' => ['required', 'date'],
-                'to' => ['required', 'date'],
-            ]);
+            $tid = $b['therapist_id'];
+            $therapists[$tid] ??= ['id' => $tid, 'name' => $b['therapist'], 'patient_ids' => []] + $blank;
+            $therapists[$tid][$s]++;
+            $therapists[$tid]['due'] += (int) $isDue;
+            $therapists[$tid]['patient_ids'][$pid] = true;
 
-            $data = $this->getReportData($request->input('from'), $request->input('to'));
-            
-            $grouped = [];
-            foreach ($data as $row) {
-                $schedule = $row['schedule'];
-                if (!$schedule->therapist) continue;
-                
-                $therapistId = $schedule->therapist_id;
-                if (!isset($grouped[$therapistId])) {
-                    $grouped[$therapistId] = [
-                        'therapist_id' => $therapistId,
-                        'therapist_name' => $schedule->therapist->name,
-                        'total_sessions' => 0,
-                        'total_amount' => 0,
-                        'therapies' => [],
-                        'patients' => [],
-                        'session_amounts' => [],
-                        'raw_sessions' => [],
-                    ];
-                }
-                
-                $grouped[$therapistId]['total_sessions']++;
-                $grouped[$therapistId]['total_amount'] += $row['session_amount'];
-                
-                if ($schedule->therapy) {
-                    $grouped[$therapistId]['therapies'][$schedule->therapy->therapy_name] = true;
-                }
-                if ($schedule->patient) {
-                    $grouped[$therapistId]['patients'][$schedule->patient_id] = true;
-                }
-                
-                if ($row['session_amount'] > 0) {
-                    $amt = round($row['session_amount'], 2);
-                    $grouped[$therapistId]['session_amounts'][$amt] = true;
-                }
-                $grouped[$therapistId]['raw_sessions'][] = [
-                    'date' => $schedule->date,
-                    'status' => $schedule->status,
-                    'patient' => $schedule->patient ? $schedule->patient->patient_name : '-',
-                    'therapy' => $schedule->therapy ? $schedule->therapy->therapy_name : '-',
-                    'amount' => round($row['session_amount'], 2)
-                ];
+            if ($b['therapy_id']) {
+                $thid = $b['therapy_id'];
+                $therapies[$thid] ??= ['id' => $thid, 'name' => $b['therapy'], 'patient_ids' => [], 'therapist_ids' => []] + $blank;
+                $therapies[$thid][$s]++;
+                $therapies[$thid]['due'] += (int) $isDue;
+                $therapies[$thid]['patient_ids'][$pid] = true;
+                $therapies[$thid]['therapist_ids'][$tid] = true;
             }
-            
-            $result = array_values(array_map(function($g) {
-                $g['therapies'] = array_keys($g['therapies']);
-                // patient_ids lets the UI count unique patients across rows without double counting.
-                $g['patient_ids'] = array_keys($g['patients']);
-                $g['patients'] = count($g['patient_ids']);
-                $g['session_amounts'] = array_keys($g['session_amounts']);
-                $g['total_amount'] = round($g['total_amount'], 2);
-                return $g;
-            }, $grouped));
-
-            return ApiResponse::success($result, 'OK');
-        } catch (ValidationException $e) {
-            return ApiResponse::error('Validation failed', 422, $e->errors());
         }
-    }
 
-    public function therapyWise(Request $request)
-    {
-        try {
-            $this->validate($request, [
-                'from' => ['required', 'date'],
-                'to' => ['required', 'date'],
-            ]);
+        // Therapist presence: days with a check-in, and approved leave days.
+        $present = DB::table('therapist_attendance')
+            ->whereBetween('date', [$from, $to])
+            ->whereNotNull('check_in')
+            ->selectRaw('therapist_id, COUNT(DISTINCT date) as c')
+            ->groupBy('therapist_id')
+            ->pluck('c', 'therapist_id');
+        $leaves = DB::table('therapist_leaves')
+            ->whereBetween('leave_date', [$from, $to])
+            ->where('status', 'approved')
+            ->selectRaw('therapist_id, COUNT(DISTINCT leave_date) as c')
+            ->groupBy('therapist_id')
+            ->pluck('c', 'therapist_id');
 
-            $data = $this->getReportData($request->input('from'), $request->input('to'));
-            
-            $grouped = [];
-            foreach ($data as $row) {
-                $schedule = $row['schedule'];
-                if (!$schedule->therapy) continue;
-                
-                $therapyId = $schedule->therapy_id;
-                if (!isset($grouped[$therapyId])) {
-                    $grouped[$therapyId] = [
-                        'therapy_id' => $therapyId,
-                        'therapy_name' => $schedule->therapy->therapy_name,
-                        'total_sessions' => 0,
-                        'total_amount' => 0,
-                        'patients' => [],
-                        'session_amounts' => [],
-                        'raw_sessions' => [],
-                    ];
-                }
-                
-                $grouped[$therapyId]['total_sessions']++;
-                $grouped[$therapyId]['total_amount'] += $row['session_amount'];
-                
-                if ($schedule->patient) {
-                    $grouped[$therapyId]['patients'][$schedule->patient_id] = true;
-                }
-                
-                if ($row['session_amount'] > 0) {
-                    $amt = round($row['session_amount'], 2);
-                    $grouped[$therapyId]['session_amounts'][$amt] = true;
-                }
-                $grouped[$therapyId]['raw_sessions'][] = [
-                    'date' => $schedule->date,
-                    'status' => $schedule->status,
-                    'patient' => $schedule->patient ? $schedule->patient->patient_name : '-',
-                    'therapist' => $schedule->therapist ? $schedule->therapist->name : '-',
-                    'amount' => round($row['session_amount'], 2)
-                ];
-            }
-            
-            $result = array_values(array_map(function($g) {
-                // patient_ids lets the UI count unique patients across rows without double counting.
-                $g['patient_ids'] = array_keys($g['patients']);
-                $g['patients'] = count($g['patient_ids']);
-                $g['session_amounts'] = array_keys($g['session_amounts']);
-                $g['total_amount'] = round($g['total_amount'], 2);
-                return $g;
-            }, $grouped));
+        // Sets completion_rate and drops the internal "due" counter.
+        $rate = function (array &$g) {
+            $g['completion_rate'] = $g['due'] > 0 ? (int) round($g['done'] * 100 / $g['due']) : null;
+            unset($g['due']);
+        };
 
-            return ApiResponse::success($result, 'OK');
-        } catch (ValidationException $e) {
-            return ApiResponse::error('Validation failed', 422, $e->errors());
-        }
+        $therapists = array_map(function ($g) use ($rate, $present, $leaves) {
+            $g['patients'] = count($g['patient_ids']);
+            unset($g['patient_ids']);
+            $g['days_present'] = (int) ($present[$g['id']] ?? 0);
+            $g['leave_days'] = (int) ($leaves[$g['id']] ?? 0);
+            $rate($g);
+            return $g;
+        }, array_values($therapists));
+
+        $therapies = array_map(function ($g) use ($rate) {
+            $g['patients'] = count($g['patient_ids']);
+            $g['therapists'] = count($g['therapist_ids']);
+            unset($g['patient_ids'], $g['therapist_ids']);
+            $rate($g);
+            return $g;
+        }, array_values($therapies));
+
+        $byName = fn ($a, $b) => strcasecmp($a['name'], $b['name']);
+        usort($therapists, $byName);
+        usort($therapies, $byName);
+
+        $summary['patients_seen'] = count($patientsSeen);
+        $rate($summary);
+
+        return ApiResponse::success([
+            'from' => $from,
+            'to' => $to,
+            'today' => $today,
+            'summary' => $summary,
+            'therapists' => $therapists,
+            'therapies' => $therapies,
+            'bookings' => $bookings,
+        ], 'OK');
     }
 
     public function sessions(Request $request)
