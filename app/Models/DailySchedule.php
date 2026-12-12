@@ -51,5 +51,31 @@ class DailySchedule extends Model
     {
         return $this->belongsTo(User::class, 'created_by');
     }
+
+    /**
+     * Exclude scheduled rows whose patient is inactive/on hold so their slot
+     * becomes available for other patients without deleting future bookings.
+     */
+    public function scopeWithoutInactiveScheduled($query)
+    {
+        return $query->where(function ($q) {
+            $q->where('daily_schedule.status', '!=', 'scheduled')
+                ->orWhereHas('patient', fn ($pq) => $pq->where('status', 'active'));
+        });
+    }
+
+    /**
+     * Bookings that currently occupy a therapist time slot.
+     */
+    public function scopeOccupyingSlot($query)
+    {
+        return $query->where(function ($q) {
+            $q->whereIn('daily_schedule.status', ['in_progress', 'completed'])
+                ->orWhere(function ($q2) {
+                    $q2->where('daily_schedule.status', 'scheduled')
+                        ->whereHas('patient', fn ($pq) => $pq->where('status', 'active'));
+                });
+        });
+    }
 }
 

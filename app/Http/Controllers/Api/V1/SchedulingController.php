@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Helpers\ApiResponse;
 use App\Http\Controllers\Controller;
 use App\Models\DailySchedule;
+use App\Models\Patient;
 use App\Models\Therapist;
 use App\Models\TherapistSchedule;
 use App\Models\TherapySession;
@@ -41,6 +42,7 @@ class SchedulingController extends Controller
 
         $query = DailySchedule::query()
             ->with(['slot', 'patient', 'therapy', 'therapist'])
+            ->withoutInactiveScheduled()
             ->where('therapist_id', $therapistId);
 
         if ($date) {
@@ -78,7 +80,9 @@ class SchedulingController extends Controller
     {
         $date = (string) $request->input('date', Carbon::today()->toDateString());
 
-        $query = DailySchedule::query()->with(['slot', 'patient', 'therapist', 'therapy']);
+        $query = DailySchedule::query()
+            ->with(['slot', 'patient', 'therapist', 'therapy'])
+            ->withoutInactiveScheduled();
         $query->whereDate('date', $date)->orderBy('slot_id');
         $myTherapistId = $this->myTherapistIdIfTherapist();
 
@@ -131,6 +135,14 @@ class SchedulingController extends Controller
                     $e = \Carbon\Carbon::parse($therapist->shift_end_time)->format('g:i A');
                     return ApiResponse::error("Therapist {$therapist->name} is not available during the selected shift time. Available shift: {$s} to {$e} only.", 422);
                 }
+            }
+
+            $inactivePatient = Patient::query()
+                ->whereIn('id', $patient_ids)
+                ->where('status', '!=', 'active')
+                ->first();
+            if ($inactivePatient) {
+                return ApiResponse::error("Patient {$inactivePatient->patient_name} is {$inactivePatient->status} and cannot be booked.", 422);
             }
 
             \DB::beginTransaction();
@@ -298,11 +310,11 @@ class SchedulingController extends Controller
                 ->pluck('slot_id')
                 ->all();
 
-            // Already booked slots from daily_schedule
+            // Already booked slots from daily_schedule (ignore scheduled rows of inactive patients)
             $booked = DailySchedule::query()
                 ->where('therapist_id', $therapistId)
                 ->whereDate('date', $date)
-                ->whereIn('status', ['scheduled', 'in_progress', 'completed'])
+                ->occupyingSlot()
                 ->pluck('slot_id')
                 ->all();
 
@@ -353,7 +365,7 @@ class SchedulingController extends Controller
                 ->where('therapist_id', $therapistId)
                 ->whereYear('date', $year)
                 ->whereMonth('date', (int)$mon)
-                ->whereIn('status', ['scheduled', 'in_progress', 'completed'])
+                ->occupyingSlot()
                 ->join('time_slots', 'daily_schedule.slot_id', '=', 'time_slots.id')
                 ->get(['daily_schedule.date', 'time_slots.start_time', 'time_slots.end_time'])
                 ->groupBy(fn ($r) => substr($r->date, 0, 10));

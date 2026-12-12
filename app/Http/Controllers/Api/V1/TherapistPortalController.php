@@ -258,6 +258,7 @@ class TherapistPortalController extends Controller
 
         $rows = DailySchedule::query()
             ->with(['slot', 'patient', 'therapist', 'therapy'])
+            ->withoutInactiveScheduled()
             ->whereDate('date', $date)
             ->where('therapist_id', $therapist->id)
             ->orderBy('slot_id')
@@ -334,7 +335,7 @@ class TherapistPortalController extends Controller
             $booked = DailySchedule::query()
                 ->where('therapist_id', $therapistId)
                 ->whereDate('date', $date)
-                ->whereIn('status', ['scheduled', 'in_progress', 'completed'])
+                ->occupyingSlot()
                 ->pluck('slot_id')
                 ->all();
 
