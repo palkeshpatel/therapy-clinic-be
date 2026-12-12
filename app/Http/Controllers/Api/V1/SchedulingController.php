@@ -10,6 +10,7 @@ use App\Models\Therapist;
 use App\Models\TherapistSchedule;
 use App\Models\TherapySession;
 use App\Models\TimeSlot;
+use App\Services\DailyScheduleUpdateService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
@@ -204,7 +205,7 @@ class SchedulingController extends Controller
             $user?->loadMissing('role');
             $roleType = $user?->role?->role_type;
 
-            // Therapist: only own rows, only status → in_progress | completed | force_completed
+            // Therapist: only own rows, only status and/or slot_id
             if ($roleType === 'therapist') {
                 $myTherapistId = Therapist::query()->where('user_id', $user->id)->value('id');
                 if (! $myTherapistId || (int) $row->therapist_id !== (int) $myTherapistId) {
@@ -212,44 +213,14 @@ class SchedulingController extends Controller
                 }
 
                 $this->validate($request, [
-                    'status' => ['required', Rule::in(['in_progress', 'completed', 'force_completed'])],
+                    'status' => ['sometimes', 'required', Rule::in(['in_progress', 'completed', 'force_completed'])],
+                    'slot_id' => ['sometimes', 'required', 'integer', 'exists:time_slots,id'],
                 ]);
-                $next = (string) $request->input('status');
 
-                if ($next === 'in_progress') {
-                    if ($row->status !== 'scheduled') {
-                        return ApiResponse::error('Only scheduled bookings can be started', 422);
-                    }
-                    if (! Carbon::parse($row->date)->isToday()) {
-                        return ApiResponse::error("You can only start today's sessions", 422);
-                    }
-                }
-                if ($next === 'completed') {
-                    if ($row->status === 'completed') {
-                        $row->load(['slot', 'patient', 'therapist', 'therapy']);
+                $nextStatus = $request->has('status') ? (string) $request->input('status') : null;
+                $nextSlotId = $request->has('slot_id') ? (int) $request->input('slot_id') : null;
 
-                        return ApiResponse::success($row, 'Updated');
-                    }
-                    if (! in_array($row->status, ['scheduled', 'in_progress', 'completed'], true)) {
-                        return ApiResponse::error('Invalid status transition', 422);
-                    }
-                }
-                if ($next === 'force_completed') {
-                    if ($row->status === 'force_completed') {
-                        $row->load(['slot', 'patient', 'therapist', 'therapy']);
-
-                        return ApiResponse::success($row, 'Updated');
-                    }
-                    if (! in_array($row->status, ['scheduled', 'in_progress', 'completed'], true)) {
-                        return ApiResponse::error('Invalid status transition', 422);
-                    }
-                }
-
-                $row->status = $next;
-                $row->save();
-                $row->load(['slot', 'patient', 'therapist', 'therapy']);
-
-                return ApiResponse::success($row, 'Updated');
+                return DailyScheduleUpdateService::applySlotAndStatusUpdate($row, $nextStatus, $nextSlotId);
             }
 
             $this->validate($request, [
@@ -261,8 +232,33 @@ class SchedulingController extends Controller
                 'status' => ['sometimes', 'required', Rule::in(['scheduled', 'in_progress', 'completed', 'cancelled', 'force_completed'])],
             ]);
 
+            if (
+                $request->has('slot_id')
+                && ! $request->hasAny(['date', 'patient_id', 'therapist_id', 'therapy_id'])
+            ) {
+                $nextStatus = $request->has('status') ? (string) $request->input('status') : null;
+                return DailyScheduleUpdateService::applySlotAndStatusUpdate(
+                    $row,
+                    $nextStatus,
+                    (int) $request->input('slot_id')
+                );
+            }
+
+            $oldSlotId = (int) $row->slot_id;
+            $oldDate = Carbon::parse($row->date)->toDateString();
+            $oldPatientId = (int) $row->patient_id;
+            $oldTherapistId = (int) $row->therapist_id;
+
             $row->fill($request->only(['date', 'slot_id', 'patient_id', 'therapist_id', 'therapy_id', 'status']));
             $row->save();
+            if ((int) $row->slot_id !== $oldSlotId) {
+                TherapySession::query()
+                    ->where('patient_id', $oldPatientId)
+                    ->where('therapist_id', $oldTherapistId)
+                    ->where('slot_id', $oldSlotId)
+                    ->whereDate('session_date', $oldDate)
+                    ->update(['slot_id' => (int) $row->slot_id]);
+            }
             $row->load(['slot', 'patient', 'therapist', 'therapy']);
 
             return ApiResponse::success($row, 'Updated');

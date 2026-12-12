@@ -12,6 +12,7 @@ use App\Models\TherapistLeave;
 use App\Models\TherapistSchedule;
 use App\Models\TherapySession;
 use App\Models\TimeSlot;
+use App\Services\DailyScheduleUpdateService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
@@ -286,28 +287,14 @@ class TherapistPortalController extends Controller
 
         try {
             $this->validate($request, [
-                'status' => ['required', Rule::in(['in_progress', 'completed', 'force_completed'])],
+                'status' => ['sometimes', 'required', Rule::in(['in_progress', 'completed', 'force_completed'])],
+                'slot_id' => ['sometimes', 'required', 'integer', 'exists:time_slots,id'],
             ]);
 
-            $next = (string) $request->input('status');
-            if ($next === 'in_progress' && $row->status !== 'scheduled') {
-                return ApiResponse::error('Only scheduled bookings can be started', 422);
-            }
-            if ($next === 'in_progress' && ! Carbon::parse($row->date)->isToday()) {
-                return ApiResponse::error("You can only start today's sessions", 422);
-            }
-            if ($next === 'completed' && ! in_array($row->status, ['scheduled', 'in_progress', 'completed'], true)) {
-                return ApiResponse::error('Invalid status transition', 422);
-            }
-            if ($next === 'force_completed' && ! in_array($row->status, ['scheduled', 'in_progress', 'completed', 'force_completed'], true)) {
-                return ApiResponse::error('Invalid status transition', 422);
-            }
+            $nextStatus = $request->has('status') ? (string) $request->input('status') : null;
+            $nextSlotId = $request->has('slot_id') ? (int) $request->input('slot_id') : null;
 
-            $row->status = $next;
-            $row->save();
-            $row->load(['slot', 'patient', 'therapist', 'therapy']);
-
-            return ApiResponse::success($row, 'Updated');
+            return DailyScheduleUpdateService::applySlotAndStatusUpdate($row, $nextStatus, $nextSlotId);
         } catch (ValidationException $e) {
             return ApiResponse::error('Validation failed', 422, $e->errors());
         }
