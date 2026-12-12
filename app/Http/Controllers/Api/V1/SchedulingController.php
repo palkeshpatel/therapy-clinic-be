@@ -204,7 +204,7 @@ class SchedulingController extends Controller
             $user?->loadMissing('role');
             $roleType = $user?->role?->role_type;
 
-            // Therapist: only own rows, only status → in_progress | completed
+            // Therapist: only own rows, only status → in_progress | completed | force_completed
             if ($roleType === 'therapist') {
                 $myTherapistId = Therapist::query()->where('user_id', $user->id)->value('id');
                 if (! $myTherapistId || (int) $row->therapist_id !== (int) $myTherapistId) {
@@ -212,7 +212,7 @@ class SchedulingController extends Controller
                 }
 
                 $this->validate($request, [
-                    'status' => ['required', Rule::in(['in_progress', 'completed'])],
+                    'status' => ['required', Rule::in(['in_progress', 'completed', 'force_completed'])],
                 ]);
                 $next = (string) $request->input('status');
 
@@ -226,6 +226,16 @@ class SchedulingController extends Controller
                 }
                 if ($next === 'completed') {
                     if ($row->status === 'completed') {
+                        $row->load(['slot', 'patient', 'therapist', 'therapy']);
+
+                        return ApiResponse::success($row, 'Updated');
+                    }
+                    if (! in_array($row->status, ['scheduled', 'in_progress'], true)) {
+                        return ApiResponse::error('Invalid status transition', 422);
+                    }
+                }
+                if ($next === 'force_completed') {
+                    if ($row->status === 'force_completed') {
                         $row->load(['slot', 'patient', 'therapist', 'therapy']);
 
                         return ApiResponse::success($row, 'Updated');
@@ -248,7 +258,7 @@ class SchedulingController extends Controller
                 'patient_id' => ['sometimes', 'required', 'integer', 'exists:patients,id'],
                 'therapist_id' => ['sometimes', 'required', 'integer', 'exists:therapists,id'],
                 'therapy_id' => ['sometimes', 'nullable', 'integer', 'exists:therapies,id'],
-                'status' => ['sometimes', 'required', Rule::in(['scheduled', 'in_progress', 'completed', 'cancelled'])],
+                'status' => ['sometimes', 'required', Rule::in(['scheduled', 'in_progress', 'completed', 'cancelled', 'force_completed'])],
             ]);
 
             $row->fill($request->only(['date', 'slot_id', 'patient_id', 'therapist_id', 'therapy_id', 'status']));

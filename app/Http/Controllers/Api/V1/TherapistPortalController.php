@@ -286,7 +286,7 @@ class TherapistPortalController extends Controller
 
         try {
             $this->validate($request, [
-                'status' => ['required', Rule::in(['in_progress', 'completed'])],
+                'status' => ['required', Rule::in(['in_progress', 'completed', 'force_completed'])],
             ]);
 
             $next = (string) $request->input('status');
@@ -297,6 +297,9 @@ class TherapistPortalController extends Controller
                 return ApiResponse::error("You can only start today's sessions", 422);
             }
             if ($next === 'completed' && ! in_array($row->status, ['scheduled', 'in_progress', 'completed'], true)) {
+                return ApiResponse::error('Invalid status transition', 422);
+            }
+            if ($next === 'force_completed' && ! in_array($row->status, ['scheduled', 'in_progress', 'force_completed'], true)) {
                 return ApiResponse::error('Invalid status transition', 422);
             }
 
@@ -473,7 +476,7 @@ class TherapistPortalController extends Controller
             return;
         }
 
-        if ($session->status === 'completed') {
+        if ($session->status === 'completed' && $booking->status !== 'force_completed') {
             $booking->status = 'completed';
             $booking->save();
         } elseif ($session->status === 'cancelled') {

@@ -70,7 +70,7 @@ class DailySchedule extends Model
     public function scopeOccupyingSlot($query)
     {
         return $query->where(function ($q) {
-            $q->whereIn('daily_schedule.status', ['in_progress', 'completed'])
+            $q->whereIn('daily_schedule.status', ['in_progress', 'completed', 'force_completed'])
                 ->orWhere(function ($q2) {
                     $q2->where('daily_schedule.status', 'scheduled')
                         ->whereHas('patient', fn ($pq) => $pq->where('status', 'active'));

@@ -91,7 +91,7 @@ class ReportController extends Controller
         $bookings = [];
         foreach ($rows as $r) {
             $date = substr((string) $r->date, 0, 10);
-            if ($r->status === 'completed') {
+            if (in_array($r->status, ['completed', 'force_completed'], true)) {
                 $state = 'done';
             } elseif ($r->status === 'cancelled') {
                 $state = 'cancelled';

@@ -195,7 +195,7 @@ class SessionController extends Controller
         }
 
         // Only map completed/cancelled. Absent keeps booking as scheduled (clinic can handle separately).
-        if ($session->status === 'completed') {
+        if ($session->status === 'completed' && $booking->status !== 'force_completed') {
             $booking->status = 'completed';
             $booking->save();
         } elseif ($session->status === 'cancelled') {
