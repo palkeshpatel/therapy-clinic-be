@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Therapist;
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -17,7 +18,13 @@ class TherapistController extends Controller
         $perPage = (int) ($request->input('per_page', 15));
         $perPage = max(1, min(100, $perPage));
 
+        $authUser = Auth::user();
+        $isAdminViewer = $authUser instanceof User && ! $authUser->isTherapist();
+
         $query = Therapist::query();
+        if ($isAdminViewer) {
+            $query->with(['user:id,encrypted_password']);
+        }
 
         if ($search = trim((string) $request->input('search', ''))) {
             $query->where(function ($q) use ($search) {
@@ -34,7 +41,17 @@ class TherapistController extends Controller
 
         $query->orderBy('name');
 
-        return ApiResponse::paginate($query->paginate($perPage), 'OK');
+        $paginator = $query->paginate($perPage);
+        if ($isAdminViewer) {
+            $paginator->getCollection()->transform(function (Therapist $therapist) {
+                $therapist->setAttribute('visible_password', $therapist->user?->visible_password);
+                $therapist->unsetRelation('user');
+
+                return $therapist;
+            });
+        }
+
+        return ApiResponse::paginate($paginator, 'OK');
     }
 
     public function store(Request $request)
