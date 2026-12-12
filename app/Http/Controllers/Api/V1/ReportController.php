@@ -150,19 +150,100 @@ class ReportController extends Controller
             }
         }
 
-        // Therapist presence: days with a check-in, worked minutes from completed punch pairs, and approved leave days.
-        $attendanceStats = DB::table('therapist_attendance')
+        // Therapist presence & punch timeline: punch in/out, breaks, and worked minutes.
+        $attendanceRows = DB::table('therapist_attendance')
             ->whereBetween('date', [$from, $to])
             ->whereNotNull('check_in')
-            ->selectRaw('
-                therapist_id,
-                COUNT(DISTINCT date) as days_present,
-                COALESCE(SUM(CASE WHEN check_out IS NOT NULL AND check_out > check_in THEN TIMESTAMPDIFF(SECOND, check_in, check_out) ELSE 0 END), 0) as worked_seconds,
-                SUM(CASE WHEN check_out IS NULL THEN 1 ELSE 0 END) as open_punches
-            ')
-            ->groupBy('therapist_id')
-            ->get()
-            ->keyBy('therapist_id');
+            ->orderBy('therapist_id')
+            ->orderBy('date')
+            ->orderBy('check_in')
+            ->orderBy('id')
+            ->get(['therapist_id', 'date', 'check_in', 'check_out', 'reason']);
+
+        $attendanceByTherapist = [];
+        foreach ($attendanceRows as $ar) {
+            $tid = (int) $ar->therapist_id;
+            $d = substr((string) $ar->date, 0, 10);
+            $attendanceByTherapist[$tid][$d][] = $ar;
+        }
+
+        $isSingleDay = $from === $to;
+        $attendanceStats = [];
+        foreach ($attendanceByTherapist as $tid => $daysMap) {
+            $workedSeconds = 0;
+            $breakSeconds = 0;
+            $breakCount = 0;
+            $breaks = [];
+            $hasOpenPunch = false;
+            $singlePunchIn = null;
+            $singlePunchOut = null;
+            $singlePunchOutStatus = null;
+
+            foreach ($daysMap as $dayRecords) {
+                $count = count($dayRecords);
+                if ($isSingleDay && $count > 0) {
+                    $singlePunchIn = Carbon::parse($dayRecords[0]->check_in, 'UTC')->toIso8601String();
+                }
+
+                for ($i = 0; $i < $count; $i++) {
+                    $rec = $dayRecords[$i];
+                    $inAt = Carbon::parse($rec->check_in, 'UTC');
+                    $outAt = $rec->check_out ? Carbon::parse($rec->check_out, 'UTC') : null;
+
+                    if ($outAt) {
+                        $diff = $outAt->getTimestamp() - $inAt->getTimestamp();
+                        if ($diff > 0) {
+                            $workedSeconds += $diff;
+                        }
+                    } else {
+                        $hasOpenPunch = true;
+                    }
+
+                    $nextRec = $dayRecords[$i + 1] ?? null;
+                    if ($outAt && $nextRec) {
+                        $nextIn = Carbon::parse($nextRec->check_in, 'UTC');
+                        $gap = $nextIn->getTimestamp() - $outAt->getTimestamp();
+                        if ($gap > 0) {
+                            $breakSeconds += $gap;
+                            $breakCount++;
+                            $breaks[] = [
+                                'from' => $outAt->toIso8601String(),
+                                'to' => $nextIn->toIso8601String(),
+                            ];
+                        }
+                    } elseif ($isSingleDay && $i === $count - 1) {
+                        if (! $outAt) {
+                            $singlePunchOutStatus = 'missing';
+                        } elseif (
+                            ! $rec->reason
+                            || $rec->reason === 'Shift End'
+                            || str_starts_with((string) $rec->reason, 'Auto punch-out')
+                        ) {
+                            $singlePunchOut = $outAt->toIso8601String();
+                            $singlePunchOutStatus = 'out';
+                        } else {
+                            $singlePunchOutStatus = 'on_break';
+                            $breaks[] = [
+                                'from' => $outAt->toIso8601String(),
+                                'to' => null,
+                            ];
+                        }
+                    }
+                }
+            }
+
+            $attendanceStats[$tid] = [
+                'days_present' => count($daysMap),
+                'working_minutes' => (int) round($workedSeconds / 60),
+                'break_minutes' => (int) round($breakSeconds / 60),
+                'break_count' => $breakCount,
+                'breaks' => $breaks,
+                'has_open_punch' => $hasOpenPunch,
+                'punch_in' => $singlePunchIn,
+                'punch_out' => $singlePunchOut,
+                'punch_out_status' => $singlePunchOutStatus,
+            ];
+        }
         $leaves = DB::table('therapist_leaves')
             ->whereBetween('leave_date', [$from, $to])
             ->where('status', 'approved')
@@ -180,9 +261,15 @@ class ReportController extends Controller
             $g['patients'] = count($g['patient_ids']);
             unset($g['patient_ids']);
             $att = $attendanceStats[$g['id']] ?? null;
-            $g['days_present'] = $att ? (int) $att->days_present : 0;
-            $g['working_minutes'] = $att ? (int) round(((int) $att->worked_seconds) / 60) : 0;
-            $g['has_open_punch'] = $att ? ((int) $att->open_punches > 0) : false;
+            $g['days_present'] = $att['days_present'] ?? 0;
+            $g['working_minutes'] = $att['working_minutes'] ?? 0;
+            $g['break_minutes'] = $att['break_minutes'] ?? 0;
+            $g['break_count'] = $att['break_count'] ?? 0;
+            $g['breaks'] = $att['breaks'] ?? [];
+            $g['has_open_punch'] = $att['has_open_punch'] ?? false;
+            $g['punch_in'] = $att['punch_in'] ?? null;
+            $g['punch_out'] = $att['punch_out'] ?? null;
+            $g['punch_out_status'] = $att['punch_out_status'] ?? null;
             $g['leave_days'] = (int) ($leaves[$g['id']] ?? 0);
             $rate($g);
             return $g;
