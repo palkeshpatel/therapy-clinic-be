@@ -150,13 +150,19 @@ class ReportController extends Controller
             }
         }
 
-        // Therapist presence: days with a check-in, and approved leave days.
-        $present = DB::table('therapist_attendance')
+        // Therapist presence: days with a check-in, worked minutes from completed punch pairs, and approved leave days.
+        $attendanceStats = DB::table('therapist_attendance')
             ->whereBetween('date', [$from, $to])
             ->whereNotNull('check_in')
-            ->selectRaw('therapist_id, COUNT(DISTINCT date) as c')
+            ->selectRaw('
+                therapist_id,
+                COUNT(DISTINCT date) as days_present,
+                COALESCE(SUM(CASE WHEN check_out IS NOT NULL AND check_out > check_in THEN TIMESTAMPDIFF(SECOND, check_in, check_out) ELSE 0 END), 0) as worked_seconds,
+                SUM(CASE WHEN check_out IS NULL THEN 1 ELSE 0 END) as open_punches
+            ')
             ->groupBy('therapist_id')
-            ->pluck('c', 'therapist_id');
+            ->get()
+            ->keyBy('therapist_id');
         $leaves = DB::table('therapist_leaves')
             ->whereBetween('leave_date', [$from, $to])
             ->where('status', 'approved')
@@ -170,10 +176,13 @@ class ReportController extends Controller
             unset($g['due']);
         };
 
-        $therapists = array_map(function ($g) use ($rate, $present, $leaves) {
+        $therapists = array_map(function ($g) use ($rate, $attendanceStats, $leaves) {
             $g['patients'] = count($g['patient_ids']);
             unset($g['patient_ids']);
-            $g['days_present'] = (int) ($present[$g['id']] ?? 0);
+            $att = $attendanceStats[$g['id']] ?? null;
+            $g['days_present'] = $att ? (int) $att->days_present : 0;
+            $g['working_minutes'] = $att ? (int) round(((int) $att->worked_seconds) / 60) : 0;
+            $g['has_open_punch'] = $att ? ((int) $att->open_punches > 0) : false;
             $g['leave_days'] = (int) ($leaves[$g['id']] ?? 0);
             $rate($g);
             return $g;
