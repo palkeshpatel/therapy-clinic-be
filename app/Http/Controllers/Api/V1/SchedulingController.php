@@ -81,8 +81,10 @@ class SchedulingController extends Controller
         $date = (string) $request->input('date', Carbon::today()->toDateString());
 
         $query = DailySchedule::query()
-            ->with(['slot', 'patient', 'therapist', 'therapy'])
-            ->withoutInactiveScheduled();
+            ->with(['slot', 'patient', 'therapist', 'therapy']);
+        if (! $request->boolean('include_inactive')) {
+            $query->withoutInactiveScheduled();
+        }
         $query->whereDate('date', $date)->orderBy('slot_id');
         $myTherapistId = $this->myTherapistIdIfTherapist();
 
