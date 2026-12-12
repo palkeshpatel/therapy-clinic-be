@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Helpers\ApiResponse;
 use App\Http\Controllers\Controller;
 use App\Models\Therapist;
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -102,6 +103,14 @@ class TherapistController extends Controller
                 'status',
             ]));
             $therapist->save();
+
+            if ($request->has('status') && $therapist->user_id) {
+                $linkedUser = User::find($therapist->user_id);
+                if ($linkedUser && ! $linkedUser->isAdministrator()) {
+                    $linkedUser->status = $therapist->status;
+                    $linkedUser->save();
+                }
+            }
 
             return ApiResponse::success($therapist, 'Therapist updated');
         } catch (ValidationException $e) {
