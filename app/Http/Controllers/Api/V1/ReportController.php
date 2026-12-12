@@ -91,14 +91,18 @@ class ReportController extends Controller
         $bookings = [];
         foreach ($rows as $r) {
             $date = substr((string) $r->date, 0, 10);
-            if (in_array($r->status, ['completed', 'force_completed'], true)) {
-                $state = 'done';
+            if ($r->status === 'completed') {
+                $state = 'completed';
+                $legacyState = 'done';
+            } elseif ($r->status === 'force_completed') {
+                $state = 'force_completed';
+                $legacyState = 'done';
             } elseif ($r->status === 'cancelled') {
                 $state = 'cancelled';
-            } elseif ($date < $today) {
-                $state = 'not_marked';
+                $legacyState = 'cancelled';
             } else {
-                $state = 'upcoming';
+                $state = 'not_completed';
+                $legacyState = $date < $today ? 'not_marked' : 'upcoming';
             }
 
             $bookings[] = [
@@ -107,6 +111,7 @@ class ReportController extends Controller
                 'time' => $r->start_time ? substr((string) $r->start_time, 0, 5) : null,
                 'end_time' => $r->end_time ? substr((string) $r->end_time, 0, 5) : null,
                 'state' => $state,
+                'legacy_state' => $legacyState,
                 'patient_id' => (int) $r->patient_id,
                 'patient' => $r->patient_name ?? '-',
                 'therapist_id' => (int) $r->therapist_id,
@@ -117,18 +122,35 @@ class ReportController extends Controller
         }
 
         // "due" = non-cancelled bookings dated today or earlier; only used for completion_rate.
-        $blank = ['done' => 0, 'not_marked' => 0, 'upcoming' => 0, 'cancelled' => 0, 'due' => 0];
+        $blank = [
+            'done' => 0,
+            'completed' => 0,
+            'force_completed' => 0,
+            'not_completed' => 0,
+            'total_sessions' => 0,
+            'not_marked' => 0,
+            'upcoming' => 0,
+            'cancelled' => 0,
+            'due' => 0,
+        ];
         $summary = $blank;
         $therapists = [];
         $therapies = [];
         $patientsSeen = [];
 
-        foreach ($bookings as $b) {
+        foreach ($bookings as &$b) {
             $s = $b['state'];
+            $ls = $b['legacy_state'];
+            unset($b['legacy_state']);
+
             $isDue = $s !== 'cancelled' && $b['date'] <= $today;
             $summary[$s]++;
+            if ($s !== 'cancelled') {
+                $summary['total_sessions']++;
+            }
+            $summary[$ls]++;
             $summary['due'] += (int) $isDue;
-            if ($s === 'done') {
+            if ($ls === 'done') {
                 $patientsSeen[$b['patient_id']] = true;
             }
 
@@ -137,6 +159,10 @@ class ReportController extends Controller
             $tid = $b['therapist_id'];
             $therapists[$tid] ??= ['id' => $tid, 'name' => $b['therapist'], 'patient_ids' => []] + $blank;
             $therapists[$tid][$s]++;
+            if ($s !== 'cancelled') {
+                $therapists[$tid]['total_sessions']++;
+            }
+            $therapists[$tid][$ls]++;
             $therapists[$tid]['due'] += (int) $isDue;
             $therapists[$tid]['patient_ids'][$pid] = true;
 
@@ -144,11 +170,16 @@ class ReportController extends Controller
                 $thid = $b['therapy_id'];
                 $therapies[$thid] ??= ['id' => $thid, 'name' => $b['therapy'], 'patient_ids' => [], 'therapist_ids' => []] + $blank;
                 $therapies[$thid][$s]++;
+                if ($s !== 'cancelled') {
+                    $therapies[$thid]['total_sessions']++;
+                }
+                $therapies[$thid][$ls]++;
                 $therapies[$thid]['due'] += (int) $isDue;
                 $therapies[$thid]['patient_ids'][$pid] = true;
                 $therapies[$thid]['therapist_ids'][$tid] = true;
             }
         }
+        unset($b);
 
         // Therapist presence & punch timeline: punch in/out, breaks, and worked minutes.
         $attendanceRows = DB::table('therapist_attendance')
