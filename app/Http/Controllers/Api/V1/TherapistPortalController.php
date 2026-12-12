@@ -299,7 +299,7 @@ class TherapistPortalController extends Controller
             if ($next === 'completed' && ! in_array($row->status, ['scheduled', 'in_progress', 'completed'], true)) {
                 return ApiResponse::error('Invalid status transition', 422);
             }
-            if ($next === 'force_completed' && ! in_array($row->status, ['scheduled', 'in_progress', 'force_completed'], true)) {
+            if ($next === 'force_completed' && ! in_array($row->status, ['scheduled', 'in_progress', 'completed', 'force_completed'], true)) {
                 return ApiResponse::error('Invalid status transition', 422);
             }
 

@@ -230,7 +230,7 @@ class SchedulingController extends Controller
 
                         return ApiResponse::success($row, 'Updated');
                     }
-                    if (! in_array($row->status, ['scheduled', 'in_progress'], true)) {
+                    if (! in_array($row->status, ['scheduled', 'in_progress', 'completed'], true)) {
                         return ApiResponse::error('Invalid status transition', 422);
                     }
                 }
@@ -240,7 +240,7 @@ class SchedulingController extends Controller
 
                         return ApiResponse::success($row, 'Updated');
                     }
-                    if (! in_array($row->status, ['scheduled', 'in_progress'], true)) {
+                    if (! in_array($row->status, ['scheduled', 'in_progress', 'completed'], true)) {
                         return ApiResponse::error('Invalid status transition', 422);
                     }
                 }
