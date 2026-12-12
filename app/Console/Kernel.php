@@ -13,7 +13,6 @@ class Kernel extends ConsoleKernel
      * @var array
      */
     protected $commands = [
-        Commands\AutoPunchOut::class,
         Commands\ResetPasswords::class,
     ];
 
@@ -25,6 +24,6 @@ class Kernel extends ConsoleKernel
      */
     protected function schedule(Schedule $schedule)
     {
-        $schedule->command('attendance:auto-punchout')->dailyAt('21:00');
+        // Auto punch-out intentionally disabled; therapists punch out manually.
     }
 }

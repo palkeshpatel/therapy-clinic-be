@@ -220,8 +220,10 @@ class ReportController extends Controller
                     $rec = $dayRecords[$i];
                     $inAt = Carbon::parse($rec->check_in, 'UTC');
                     $outAt = $rec->check_out ? Carbon::parse($rec->check_out, 'UTC') : null;
+                    $isAutoOut = $outAt && str_starts_with(strtolower((string) $rec->reason), 'auto punch-out');
+                    $isManualOut = $outAt && ! $isAutoOut;
 
-                    if ($outAt) {
+                    if ($isManualOut) {
                         $diff = $outAt->getTimestamp() - $inAt->getTimestamp();
                         if ($diff > 0) {
                             $workedSeconds += $diff;
@@ -231,7 +233,7 @@ class ReportController extends Controller
                     }
 
                     $nextRec = $dayRecords[$i + 1] ?? null;
-                    if ($outAt && $nextRec) {
+                    if ($isManualOut && $nextRec) {
                         $nextIn = Carbon::parse($nextRec->check_in, 'UTC');
                         $gap = $nextIn->getTimestamp() - $outAt->getTimestamp();
                         if ($gap > 0) {
@@ -243,13 +245,9 @@ class ReportController extends Controller
                             ];
                         }
                     } elseif ($isSingleDay && $i === $count - 1) {
-                        if (! $outAt) {
+                        if (! $isManualOut) {
                             $singlePunchOutStatus = 'missing';
-                        } elseif (
-                            ! $rec->reason
-                            || $rec->reason === 'Shift End'
-                            || str_starts_with((string) $rec->reason, 'Auto punch-out')
-                        ) {
+                        } elseif (! $rec->reason || $rec->reason === 'Shift End') {
                             $singlePunchOut = $outAt->toIso8601String();
                             $singlePunchOutStatus = 'out';
                         } else {
