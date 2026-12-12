@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\Auth;
 
 class Patient extends Model
 {
@@ -74,4 +75,16 @@ class Patient extends Model
     }
 
     // Remove referredBy relation as it is a string now
+
+    public function toArray()
+    {
+        $data = parent::toArray();
+
+        $user = Auth::user();
+        if ($user instanceof User && $user->isTherapist()) {
+            unset($data['phone']);
+        }
+
+        return $data;
+    }
 }

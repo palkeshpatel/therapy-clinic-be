@@ -64,6 +64,13 @@ class User extends Model implements AuthenticatableContract, AuthorizableContrac
             && strcasecmp((string) $this->role->role_name, 'Admin') === 0;
     }
 
+    public function isTherapist(): bool
+    {
+        $this->loadMissing('role');
+
+        return $this->role && $this->role->role_type === 'therapist';
+    }
+
     public function hasPermission(string $module, string $action): bool
     {
         if ($this->isAdministrator()) {

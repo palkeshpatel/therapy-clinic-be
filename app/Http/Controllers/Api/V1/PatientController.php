@@ -5,16 +5,37 @@ namespace App\Http\Controllers\Api\V1;
 use App\Helpers\ApiResponse;
 use App\Http\Controllers\Controller;
 use App\Models\Patient;
+use App\Models\User;
 use App\Services\PatientRegistrationService;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class PatientController extends Controller
 {
+    private function isTherapistRequest(): bool
+    {
+        $user = Auth::user();
+
+        return $user instanceof User && $user->isTherapist();
+    }
+
+    private function applySearchFilter($query, string $search, bool $isTherapist): void
+    {
+        $query->where(function ($q) use ($search, $isTherapist) {
+            $q->where('patient_name', 'like', "%{$search}%")
+                ->orWhere('email', 'like', "%{$search}%");
+            if (! $isTherapist) {
+                $q->orWhere('phone', 'like', "%{$search}%");
+            }
+        });
+    }
+
     public function index(Request $request)
     {
+        $isTherapist = $this->isTherapistRequest();
         $perPage = (int) ($request->input('per_page', 15));
         $perPage = max(1, min(100, $perPage));
 
@@ -30,11 +51,7 @@ class PatientController extends Controller
             ->with(['therapies.therapy']);
 
         if ($search = trim((string) $request->input('search', ''))) {
-            $query->where(function ($q) use ($search) {
-                $q->where('patient_name', 'like', "%{$search}%")
-                    ->orWhere('phone', 'like', "%{$search}%")
-                    ->orWhere('email', 'like', "%{$search}%");
-            });
+            $this->applySearchFilter($query, $search, $isTherapist);
         }
 
         if ($request->boolean('without_intake')) {
@@ -61,7 +78,9 @@ class PatientController extends Controller
 
         $sortBy = (string) $request->input('sort_by', 'id');
         $sortDir = strtolower((string) $request->input('sort_dir', 'asc')) === 'desc' ? 'desc' : 'asc';
-        $allowedSort = ['id', 'patient_name', 'phone', 'status', 'created_at'];
+        $allowedSort = $isTherapist
+            ? ['id', 'patient_name', 'status', 'created_at']
+            : ['id', 'patient_name', 'phone', 'status', 'created_at'];
         if (! in_array($sortBy, $allowedSort, true)) {
             $sortBy = 'id';
         }
@@ -397,14 +416,11 @@ class PatientController extends Controller
 
     public function export(Request $request)
     {
+        $isTherapist = $this->isTherapistRequest();
         $query = Patient::query()->with(['therapies.therapy', 'therapies.therapist', 'dailySchedules.slot']);
 
         if ($search = trim((string) $request->input('search', ''))) {
-            $query->where(function ($q) use ($search) {
-                $q->where('patient_name', 'like', "%{$search}%")
-                    ->orWhere('phone', 'like', "%{$search}%")
-                    ->orWhere('email', 'like', "%{$search}%");
-            });
+            $this->applySearchFilter($query, $search, $isTherapist);
         }
 
         $allowedStatuses = ['active', 'inactive', 'discharged'];
@@ -429,7 +445,7 @@ class PatientController extends Controller
             'Expires' => '0',
         ];
 
-        $callback = function () use ($query) {
+        $callback = function () use ($query, $isTherapist) {
             $file = fopen('php://output', 'w');
             
             // CSV Headers
@@ -451,16 +467,17 @@ class PatientController extends Controller
             ]);
 
             // Chunk to avoid memory limits on large datasets
-            $query->chunk(200, function ($patients) use ($file) {
+            $query->chunk(200, function ($patients) use ($file, $isTherapist) {
                 foreach ($patients as $patient) {
                     $therapies = $patient->therapies->values();
+                    $phoneValue = $isTherapist ? '' : $patient->phone;
 
                     if ($therapies->isEmpty()) {
                         fputcsv($file, [
                             $patient->id,
                             $patient->patient_name,
                             $patient->guardian_name,
-                            $patient->phone,
+                            $phoneValue,
                             $patient->email,
                             ucfirst($patient->gender ?? ''),
                             ucfirst($patient->status),
@@ -496,7 +513,7 @@ class PatientController extends Controller
                                     $patient->id,
                                     $patient->patient_name,
                                     $patient->guardian_name,
-                                    $patient->phone,
+                                    $phoneValue,
                                     $patient->email,
                                     ucfirst($patient->gender ?? ''),
                                     ucfirst($patient->status),
