@@ -201,76 +201,38 @@ class ReportController extends Controller
         $isSingleDay = $from === $to;
         $attendanceStats = [];
         foreach ($attendanceByTherapist as $tid => $daysMap) {
-            $workedSeconds = 0;
-            $breakSeconds = 0;
-            $breakCount = 0;
+            $days = [];
+            foreach ($daysMap as $date => $dayRecords) {
+                $days[] = $this->attendanceDay($date, $dayRecords);
+            }
+
             $breaks = [];
-            $hasOpenPunch = false;
-            $singlePunchIn = null;
-            $singlePunchOut = null;
-            $singlePunchOutStatus = null;
-
-            foreach ($daysMap as $dayRecords) {
-                $count = count($dayRecords);
-                if ($isSingleDay && $count > 0) {
-                    $singlePunchIn = Carbon::parse($dayRecords[0]->check_in, 'UTC')->toIso8601String();
-                }
-
-                for ($i = 0; $i < $count; $i++) {
-                    $rec = $dayRecords[$i];
-                    $inAt = Carbon::parse($rec->check_in, 'UTC');
-                    $outAt = $rec->check_out ? Carbon::parse($rec->check_out, 'UTC') : null;
-                    $isAutoOut = $outAt && str_starts_with(strtolower((string) $rec->reason), 'auto punch-out');
-                    $isManualOut = $outAt && ! $isAutoOut;
-
-                    if ($isManualOut) {
-                        $diff = $outAt->getTimestamp() - $inAt->getTimestamp();
-                        if ($diff > 0) {
-                            $workedSeconds += $diff;
-                        }
-                    } else {
-                        $hasOpenPunch = true;
-                    }
-
-                    $nextRec = $dayRecords[$i + 1] ?? null;
-                    if ($isManualOut && $nextRec) {
-                        $nextIn = Carbon::parse($nextRec->check_in, 'UTC');
-                        $gap = $nextIn->getTimestamp() - $outAt->getTimestamp();
-                        if ($gap > 0) {
-                            $breakSeconds += $gap;
-                            $breakCount++;
-                            $breaks[] = [
-                                'from' => $outAt->toIso8601String(),
-                                'to' => $nextIn->toIso8601String(),
-                            ];
-                        }
-                    } elseif ($isSingleDay && $i === $count - 1) {
-                        if (! $isManualOut) {
-                            $singlePunchOutStatus = 'missing';
-                        } elseif (! $rec->reason || $rec->reason === 'Shift End') {
-                            $singlePunchOut = $outAt->toIso8601String();
-                            $singlePunchOutStatus = 'out';
-                        } else {
-                            $singlePunchOutStatus = 'on_break';
-                            $breaks[] = [
-                                'from' => $outAt->toIso8601String(),
-                                'to' => null,
-                            ];
-                        }
+            foreach ($days as $day) {
+                foreach ($day['breaks'] as $br) {
+                    // Range totals only count closed breaks; an open "on break" is a single-day status.
+                    if ($isSingleDay || $br['to'] !== null) {
+                        $breaks[] = $br;
                     }
                 }
             }
+            $single = $isSingleDay ? ($days[0] ?? null) : null;
 
             $attendanceStats[$tid] = [
                 'days_present' => count($daysMap),
-                'working_minutes' => (int) round($workedSeconds / 60),
-                'break_minutes' => (int) round($breakSeconds / 60),
-                'break_count' => $breakCount,
+                'working_minutes' => (int) round(array_sum(array_column($days, 'working_seconds')) / 60),
+                'break_minutes' => (int) round(array_sum(array_column($days, 'break_seconds')) / 60),
+                'break_count' => array_sum(array_column($days, 'break_count')),
                 'breaks' => $breaks,
-                'has_open_punch' => $hasOpenPunch,
-                'punch_in' => $singlePunchIn,
-                'punch_out' => $singlePunchOut,
-                'punch_out_status' => $singlePunchOutStatus,
+                'has_open_punch' => in_array(true, array_column($days, 'has_open_punch'), true),
+                'punch_in' => $single['punch_in'] ?? null,
+                'punch_out' => $single['punch_out'] ?? null,
+                'punch_out_status' => $single['punch_out_status'] ?? null,
+                'days' => array_map(function ($d) {
+                    $d['working_minutes'] = (int) round($d['working_seconds'] / 60);
+                    $d['break_minutes'] = (int) round($d['break_seconds'] / 60);
+                    unset($d['working_seconds'], $d['break_seconds']);
+                    return $d;
+                }, $days),
             ];
         }
         $leaves = DB::table('therapist_leaves')
@@ -299,6 +261,7 @@ class ReportController extends Controller
             $g['punch_in'] = $att['punch_in'] ?? null;
             $g['punch_out'] = $att['punch_out'] ?? null;
             $g['punch_out_status'] = $att['punch_out_status'] ?? null;
+            $g['days'] = $att['days'] ?? [];
             $g['leave_days'] = (int) ($leaves[$g['id']] ?? 0);
             $rate($g);
             return $g;
@@ -328,6 +291,79 @@ class ReportController extends Controller
             'therapies' => $therapies,
             'bookings' => $bookings,
         ], 'OK');
+    }
+
+    /**
+     * Punch timeline for one therapist on one day: first punch-in, final punch-out,
+     * breaks between punches, and worked time (manual punch-outs only).
+     */
+    private function attendanceDay(string $date, array $dayRecords): array
+    {
+        $workedSeconds = 0;
+        $breakSeconds = 0;
+        $breakCount = 0;
+        $breaks = [];
+        $hasOpenPunch = false;
+        $punchOut = null;
+        $punchOutStatus = null;
+        $count = count($dayRecords);
+        $punchIn = $count > 0 ? Carbon::parse($dayRecords[0]->check_in, 'UTC')->toIso8601String() : null;
+
+        for ($i = 0; $i < $count; $i++) {
+            $rec = $dayRecords[$i];
+            $inAt = Carbon::parse($rec->check_in, 'UTC');
+            $outAt = $rec->check_out ? Carbon::parse($rec->check_out, 'UTC') : null;
+            $isAutoOut = $outAt && str_starts_with(strtolower((string) $rec->reason), 'auto punch-out');
+            $isManualOut = $outAt && ! $isAutoOut;
+
+            if ($isManualOut) {
+                $diff = $outAt->getTimestamp() - $inAt->getTimestamp();
+                if ($diff > 0) {
+                    $workedSeconds += $diff;
+                }
+            } else {
+                $hasOpenPunch = true;
+            }
+
+            $nextRec = $dayRecords[$i + 1] ?? null;
+            if ($isManualOut && $nextRec) {
+                $nextIn = Carbon::parse($nextRec->check_in, 'UTC');
+                $gap = $nextIn->getTimestamp() - $outAt->getTimestamp();
+                if ($gap > 0) {
+                    $breakSeconds += $gap;
+                    $breakCount++;
+                    $breaks[] = [
+                        'from' => $outAt->toIso8601String(),
+                        'to' => $nextIn->toIso8601String(),
+                    ];
+                }
+            } elseif ($i === $count - 1) {
+                if (! $isManualOut) {
+                    $punchOutStatus = 'missing';
+                } elseif (! $rec->reason || $rec->reason === 'Shift End') {
+                    $punchOut = $outAt->toIso8601String();
+                    $punchOutStatus = 'out';
+                } else {
+                    $punchOutStatus = 'on_break';
+                    $breaks[] = [
+                        'from' => $outAt->toIso8601String(),
+                        'to' => null,
+                    ];
+                }
+            }
+        }
+
+        return [
+            'date' => $date,
+            'punch_in' => $punchIn,
+            'punch_out' => $punchOut,
+            'punch_out_status' => $punchOutStatus,
+            'working_seconds' => $workedSeconds,
+            'break_seconds' => $breakSeconds,
+            'break_count' => $breakCount,
+            'breaks' => $breaks,
+            'has_open_punch' => $hasOpenPunch,
+        ];
     }
 
     public function sessions(Request $request)
