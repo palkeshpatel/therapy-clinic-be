@@ -121,6 +121,15 @@ $router->group(['prefix' => 'api/v1'], function () use ($router) {
         $router->delete('patients/{id}/documents/{docId}', 'Api\\V1\\PatientDocumentController@destroy');
     });
 
+    // Inquiries (Admin/Staff)
+    $router->group(['middleware' => ['auth', 'role:admin']], function () use ($router) {
+        $router->get('inquiries', 'Api\\V1\\InquiryController@index');
+        $router->get('inquiries/{id}', 'Api\\V1\\InquiryController@show');
+        $router->post('inquiries', 'Api\\V1\\InquiryController@store');
+        $router->put('inquiries/{id}', 'Api\\V1\\InquiryController@update');
+        $router->delete('inquiries/{id}', 'Api\\V1\\InquiryController@destroy');
+    });
+
     // Therapies (Admin/Staff full access, Therapist view access)
     $router->group(['middleware' => ['auth', 'role:admin,therapist']], function () use ($router) {
         $router->get('therapies', 'Api\\V1\\TherapyController@index');
