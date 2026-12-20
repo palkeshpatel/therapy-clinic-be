@@ -215,21 +215,12 @@ class SchedulingController extends Controller
                 $this->validate($request, [
                     'status' => ['sometimes', 'required', Rule::in(['in_progress', 'completed', 'force_completed'])],
                     'slot_id' => ['sometimes', 'required', 'integer', 'exists:time_slots,id'],
-                    'patient_attendance' => ['sometimes', 'nullable', Rule::in(['present', 'absent'])],
                 ]);
 
                 $nextStatus = $request->has('status') ? (string) $request->input('status') : null;
                 $nextSlotId = $request->has('slot_id') ? (int) $request->input('slot_id') : null;
-                $hasAttendance = array_key_exists('patient_attendance', $request->all());
-                $nextAttendance = $hasAttendance ? $request->input('patient_attendance') : null;
 
-                return DailyScheduleUpdateService::applySlotAndStatusUpdate(
-                    $row,
-                    $nextStatus,
-                    $nextSlotId,
-                    $hasAttendance,
-                    $nextAttendance
-                );
+                return DailyScheduleUpdateService::applySlotAndStatusUpdate($row, $nextStatus, $nextSlotId);
             }
 
             $this->validate($request, [
