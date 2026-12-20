@@ -81,7 +81,7 @@ class ReportController extends Controller
             ->orderBy('ds.date')
             ->orderBy('ts.start_time')
             ->get([
-                'ds.id', 'ds.date', 'ds.status',
+                'ds.id', 'ds.date', 'ds.status', 'ds.patient_attendance',
                 'ds.patient_id', 'p.patient_name',
                 'ds.therapist_id', 't.name as therapist_name',
                 'ds.therapy_id', 'th.therapy_name',
@@ -111,6 +111,7 @@ class ReportController extends Controller
                 'time' => $r->start_time ? substr((string) $r->start_time, 0, 5) : null,
                 'end_time' => $r->end_time ? substr((string) $r->end_time, 0, 5) : null,
                 'state' => $state,
+                'patient_attendance' => $r->patient_attendance,
                 'legacy_state' => $legacyState,
                 'patient_id' => (int) $r->patient_id,
                 'patient' => $r->patient_name ?? '-',

@@ -18,9 +18,11 @@ class DailyScheduleUpdateService
     public static function applySlotAndStatusUpdate(
         DailySchedule $row,
         ?string $nextStatus,
-        ?int $nextSlotId
+        ?int $nextSlotId,
+        bool $hasAttendance = false,
+        ?string $nextAttendance = null
     ) {
-        if ($nextStatus === null && $nextSlotId === null) {
+        if ($nextStatus === null && $nextSlotId === null && ! $hasAttendance) {
             return ApiResponse::error('No changes supplied', 422);
         }
 
@@ -105,7 +107,7 @@ class DailyScheduleUpdateService
             }
         }
 
-        DB::transaction(function () use ($row, $nextStatus, $nextSlotId, $oldSlotId, $slotChanged) {
+        DB::transaction(function () use ($row, $nextStatus, $nextSlotId, $oldSlotId, $slotChanged, $hasAttendance, $nextAttendance) {
             if ($slotChanged) {
                 $date = Carbon::parse($row->date)->toDateString();
 
@@ -131,6 +133,10 @@ class DailyScheduleUpdateService
 
             if ($nextStatus !== null) {
                 $row->status = $nextStatus;
+            }
+
+            if ($hasAttendance) {
+                $row->patient_attendance = $nextAttendance;
             }
 
             $row->save();

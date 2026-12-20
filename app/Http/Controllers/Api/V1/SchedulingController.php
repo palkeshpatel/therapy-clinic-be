@@ -215,12 +215,21 @@ class SchedulingController extends Controller
                 $this->validate($request, [
                     'status' => ['sometimes', 'required', Rule::in(['in_progress', 'completed', 'force_completed'])],
                     'slot_id' => ['sometimes', 'required', 'integer', 'exists:time_slots,id'],
+                    'patient_attendance' => ['sometimes', 'nullable', Rule::in(['present', 'absent'])],
                 ]);
 
                 $nextStatus = $request->has('status') ? (string) $request->input('status') : null;
                 $nextSlotId = $request->has('slot_id') ? (int) $request->input('slot_id') : null;
+                $hasAttendance = array_key_exists('patient_attendance', $request->all());
+                $nextAttendance = $hasAttendance ? $request->input('patient_attendance') : null;
 
-                return DailyScheduleUpdateService::applySlotAndStatusUpdate($row, $nextStatus, $nextSlotId);
+                return DailyScheduleUpdateService::applySlotAndStatusUpdate(
+                    $row,
+                    $nextStatus,
+                    $nextSlotId,
+                    $hasAttendance,
+                    $nextAttendance
+                );
             }
 
             $this->validate($request, [
@@ -230,11 +239,12 @@ class SchedulingController extends Controller
                 'therapist_id' => ['sometimes', 'required', 'integer', 'exists:therapists,id'],
                 'therapy_id' => ['sometimes', 'nullable', 'integer', 'exists:therapies,id'],
                 'status' => ['sometimes', 'required', Rule::in(['scheduled', 'in_progress', 'completed', 'cancelled', 'force_completed'])],
+                'patient_attendance' => ['sometimes', 'nullable', Rule::in(['present', 'absent'])],
             ]);
 
             if (
                 $request->has('slot_id')
-                && ! $request->hasAny(['date', 'patient_id', 'therapist_id', 'therapy_id'])
+                && ! $request->hasAny(['date', 'patient_id', 'therapist_id', 'therapy_id', 'patient_attendance'])
             ) {
                 $nextStatus = $request->has('status') ? (string) $request->input('status') : null;
                 return DailyScheduleUpdateService::applySlotAndStatusUpdate(
@@ -249,7 +259,7 @@ class SchedulingController extends Controller
             $oldPatientId = (int) $row->patient_id;
             $oldTherapistId = (int) $row->therapist_id;
 
-            $row->fill($request->only(['date', 'slot_id', 'patient_id', 'therapist_id', 'therapy_id', 'status']));
+            $row->fill($request->only(['date', 'slot_id', 'patient_id', 'therapist_id', 'therapy_id', 'status', 'patient_attendance']));
             $row->save();
             if ((int) $row->slot_id !== $oldSlotId) {
                 TherapySession::query()

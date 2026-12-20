@@ -15,6 +15,7 @@ class DailySchedule extends Model
         'therapist_id',
         'therapy_id',
         'status',
+        'patient_attendance',
         'created_by',
     ];
 
