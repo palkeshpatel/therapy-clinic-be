@@ -28,6 +28,24 @@ class DailySchedule extends Model
         'created_by' => 'integer',
     ];
 
+    /** Statuses that prove the patient attended the session. */
+    public const ATTENDED_STATUSES = ['in_progress', 'completed', 'force_completed'];
+
+    protected static function booted(): void
+    {
+        // Starting, completing or force-completing a session marks the patient
+        // present, unless the same save sets attendance explicitly.
+        static::saving(function (DailySchedule $row) {
+            if (
+                $row->isDirty('status')
+                && in_array($row->status, self::ATTENDED_STATUSES, true)
+                && ! $row->isDirty('patient_attendance')
+            ) {
+                $row->patient_attendance = 'present';
+            }
+        });
+    }
+
     public function slot()
     {
         return $this->belongsTo(TimeSlot::class, 'slot_id');
